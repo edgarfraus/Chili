@@ -206,6 +206,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         case "spicetunnel": whenReady { await DebugActions.spiceTunnel(app: self.model, real: session, vmid: parts.count > 1 ? parts[1] : "",
                                                                        access: parts.contains("access")) }
         case "shell": if let node = session.vms.first?.node { session.openWebConsole(.nodeShell(node)) }
+        // ISO & templates window: storage (in demo mode with two transfers running), storage-templates,
+        // storage-upload (dialog for a made-up 5.6 GB file), storage-url; storagetest: live test, chili-test-* only.
+        case "storage", "storage-templates", "storage-upload", "storage-url": whenReady {
+            await session.storage.load()
+            if Demo.isOn && action == "storage" { session.storage.startDemoTransfers() }
+            let debug: StorageWindowController.DebugStart? =
+                action == "storage-templates" ? .templates : action == "storage-upload" ? .upload : action == "storage-url" ? .url : nil
+            StorageWindowController.show(session, debug: debug)
+        }
+        case "storagetest": whenReady { await DebugActions.storageTest(session) }
         default: break
         }
     }

@@ -4,8 +4,9 @@ Chili is an unofficial SPICE client and Proxmox VE companion. The macOS app is r
 **Windows version** is in progress in `windows/` — see [`docs/windows/PLAN.md`](docs/windows/PLAN.md) and
 the status at the end; next for a Windows session: [`docs/windows/HANDOFF.md`](docs/windows/HANDOFF.md).
 **macOS** caught up with Windows on 2026-11-23 (SPICE through a Cloudflare Tunnel, automatic updates, v1.0.1 released; Cloudflare Access on 2026-11-24; see
-[`docs/macos/HANDOFF.md`](docs/macos/HANDOFF.md)); v1.0.2 released; since v1.1.0 (2026-11-24) one release carries both apps. **Next on the Mac** (2026-11-27): test the noVNC proxy and the automatic re-login ported from Windows
-(top of [`docs/macos/HANDOFF.md`](docs/macos/HANDOFF.md)).
+[`docs/macos/HANDOFF.md`](docs/macos/HANDOFF.md)); v1.0.2 released; since v1.1.0 (2026-11-24) one release carries both apps. **Mac, 2026-12-07:** noVNC proxy and re-login tested on EDG_Lab (real Cloudflare Access still to try with the
+maintainer); ISO & templates window ported. Next: uploads over 100 MB through Cloudflare (top of
+[`docs/macos/HANDOFF.md`](docs/macos/HANDOFF.md)).
 
 ## Working with the maintainer
 
@@ -47,7 +48,8 @@ needs no screen-recording permission), `CHILI_DEBUG_ACTION=…` (see `runDebugAc
 `inventory`, `create:<variant>`, `ctcreate`, `cleanup`, `tasklog:<id>`, `journal`, `wizard[-win][-custom]`,
 `ctwizard`, `logs`, `syslog`, `opentest`, `closetest`, `quickdump`, `novnc:<id>`, `spice:<id>`, `shell`,
 `spicetunnel:<id>[:access]` (console through an in-process Cloudflare-like WebSocket bridge; `access` adds a made-up
-Access service token and checks the API, the tunnel handshakes and noVNC carry it), `accesscheck` (offline:
+Access service token and checks the API, the tunnel handshakes and noVNC carry it), `storage[-templates|-upload|-url]` (ISO & templates window; in demo mode with two transfers running), `storagetest` (live:
+upload, cancelled upload, download from URL, all `chili-test-*`, then deleted), `accesscheck` (offline:
 how login pages are classified), `expire` (expired ticket + Refresh: must log in again by itself), `update`, `editor`, `editor-cf`, `settings`, `info` (Info page + an update check now)).
 `CHILI_DEBUG_UPDATE_CURRENT=0.9.0` pretends an older version for the update check. Each rebuilt (ad-hoc signed)
 binary triggers a Keychain prompt the maintainer must approve; `CHILI_DEBUG_NO_LOGIN=1` avoids it for UI work.

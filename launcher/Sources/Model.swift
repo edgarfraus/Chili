@@ -219,6 +219,9 @@ final class ServerSession: ObservableObject {
         }
     }
 
+    /// ISO images, templates and the transfers onto the storages (they outlive the window).
+    lazy var storage = StorageModel(session: self)
+
     var storedSecret: String? { Keychain.load(account: profile.id.uuidString) }
     /// For the VM wizard and VM actions.
     var api: ProxmoxClient { client }

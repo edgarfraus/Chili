@@ -15,6 +15,8 @@ final class ConsoleSession: NSObject, ObservableObject, Identifiable {
     let spiceView: CSDisplayView?
     private let webView: WKWebView?
     var isWeb: Bool { webView != nil }
+    /// Debug actions only: to read noVNC's state and snapshot the page.
+    var debugWebView: WKWebView? { webView }
 
     /// SPICE: fetches fresh connection options (Proxmox tickets are single-use).
     private let reconnectOptions: (() async throws -> ViewerConfig)?

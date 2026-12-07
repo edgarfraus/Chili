@@ -4,44 +4,34 @@ Read `CLAUDE.md` first (working rules, EDG_Lab etiquette, dev aids). This file l
 gained since v1.0.0 that the macOS app still lacks, with the design already used on Windows so both stay
 in step. Answer the maintainer in Italian.
 
-## Next on the Mac (2026-11-27): test the noVNC proxy and the automatic re-login
+## Status on the Mac (2026-12-07)
 
-Written on the Windows machine and only **compiled** by CI; nothing below has run on a Mac yet. What changed
-and why: the *Ported from Windows (2026-11-27)* paragraph below. Files: `launcher/Sources/WebConsoleProxy.swift`
-(new), `Console.swift` (`ConsoleSession` uses the proxy when the profile has an Access token), `Model.swift`
-(`ServerSession.withLogin`, `renewTicketIfOld`, `loginAgain`), `Proxmox.swift` (`ticketIssued`,
-`.sessionExpired`, `debugExpireTicket`), `main.swift` (debug action `expire`), `resources/Info.plist.in`
-(`NSAllowsLocalNetworking`, for the proxy's `http://127.0.0.1` page). Windows equivalents, tested on EDG_Lab and
-on the real Access host: `windows/src/Chili.Core/Proxmox/WebConsoleProxy.cs`, `ServerSession.WithLoginAsync`.
+**noVNC proxy and automatic re-login (ported 2026-11-27, released in 1.1.4): tested on the Mac** against
+EDG_Lab over the LAN. `expire` → `state=ready error=none machines=7 new ticket=true`. `spicetunnel:103:access`
+→ 4/4 SPICE WebSockets with the Access headers, console connected; noVNC through the proxy on
+`http://127.0.0.1:<port>` reports "Connected (unencrypted) to QEMU (W11)" (read from the page with JS:
+`DebugActions.probeWeb`, since window snapshots leave WKWebView black), and again after Disconnect + reopen
+(new proxy, new port). **Still to do with the maintainer:** the real Cloudflare Access host
+(`edglabs.edgarfraus.it`, **port 443**, service token): noVNC on a running VM and a node shell, screen and keyboard.
+If it fails: Proxmox login form → cookie domain (`127.0.0.1` vs `localhost` in `WebConsoleProxy.local` and
+`ConsoleSession.loadWeb`); blank page → ATS / listener (`webProxy.lastError`); "Failed to connect to server" →
+the `vncwebsocket` request in the Web Inspector (101 expected).
 
-1. **Build:** `git pull`, then `make` (or the launcher dev loop in `CLAUDE.md`). Each rebuilt binary asks the
-   maintainer to approve a Keychain prompt.
-2. **Re-login** (the first saved server must be EDG_Lab with a password login):
-   `CHILI_DEBUG_ACTION=expire` → log `expire: state=ready error=none machines=<n> new ticket=true`, and the
-   VM list stays on screen. On Windows this took about 5 s (Proxmox delays refused logins).
-   `state=loggedOut` + "The session has expired" means `loginAgain` didn't find the password (memory or Keychain).
-3. **Proxy without Cloudflare:** `CHILI_DEBUG_ACTION=spicetunnel:<id>:access CHILI_DEBUG_SNAPSHOT=<dir>` with
-   `<id>` a VM that is **already running** (never start the maintainer's VMs, send no input). The made-up token
-   makes the noVNC console go through the proxy to the LAN Proxmox, whose self-signed certificate must pass the
-   pinned-fingerprint check. Expect `spicetunnel: noVNC console=connected` and, in the snapshot, the VM screen
-   with **no** red "Failed to connect to server" bar. Also try **Disconnect** then reopen (the proxy restarts).
-4. **Real Cloudflare Access**, with the maintainer: their remote profile (`edglabs.edgarfraus.it`, **port 443**:
-   Cloudflare doesn't carry 8006, the Windows profile had 8006 and timed out) with the service token. Open noVNC
-   on a running VM and a node shell; the maintainer checks screen and keyboard. Without the proxy this showed
-   "Failed to connect to server" (WebSocket 403 from Access).
-5. **If something fails:**
-   - Proxmox login form instead of the console → WKWebView didn't take `PVEAuthCookie` for `127.0.0.1`: try
-     `localhost` both in `WebConsoleProxy.local(_:port:)` and as the cookie domain in `ConsoleSession.loadWeb`.
-   - Blank page / "could not connect" → ATS (`NSAllowsLocalNetworking` must be in the built bundle's
-     Info.plist) or the listener; print `webProxy.lastError`.
-   - noVNC "Failed to connect to server" → the WebSocket upgrade: the web view has the Web Inspector
-     (`developerExtrasEnabled`; right-click → Inspect Element → Network → the `vncwebsocket` request: 101
-     expected), or log in `WebConsoleProxy.Exchange` the request line and the response status.
-   - TLS refused towards Proxmox → the verify block (`ConsoleSession.certificateCheck`): Cloudflare's certificate
-     must pass `SecTrustEvaluateWithError`, a LAN one the pinned fingerprint.
-6. **Then:** commit the fixes (`[skip ci]` unless a CI run is wanted), update this section, and release **1.1.4**
-   (bump `VERSION`, release notes: "Mac: noVNC through Cloudflare Access, automatic re-login"; 1.1.3 says the Mac
-   fix comes later).
+**ISO images and container templates (2026-12-07): ported from Windows** (`docs/windows/PLAN.md` §12).
+`Storage.swift` (rules, `RawUpload`, `Transfer`, `StorageModel` owned by `ServerSession.storage`),
+`StorageView.swift` (window, one per server, toolbar button "ISO & Templates"), `Proxmox.swift` (storage
+content, delete, URL metadata, download-url, task state/log, stop, `behindCloudflare`, 413). Differences from
+Windows: the upload is written by hand on its own `NWConnection` (TLS with the API's certificate rule, file in
+1 MB chunks): URLSession can only stream a body through bound stream pairs. Checked in demo mode (it/en,
+`storage`, `storage-templates`, `storage-upload`, `storage-url`) and live on EDG_Lab (`storagetest`: 50 MB
+upload, cancel at 30 %, download from URL, only `chili-test-*` deleted, none left). This Mac reaches EDG_Lab over
+Wi-Fi through a router (~74 ms, ~0.5–1 MB/s both ways), so speed here says nothing; Windows measured ~42 MB/s.
+Not tried yet on the Mac: an upload through Cloudflare (the 100 MB warning and error).
+
+**Next:** uploads over 100 MB through Cloudflare. Idea agreed with the maintainer: a Cloudflare TCP hostname for
+8006 (`service: tcp://localhost:8006`), carried as WebSocket streams like the SPICE tunnel (`Tunnel.swift`), with
+`RawUpload` connecting to the local end (TLS with the real host name). Needs the hostname in `cloudflared`, a
+profile field, and the same on Windows.
 
 Done on macOS (2026-11-23): sections 1–3, tested on EDG_Lab (tunnel: 4 WebSockets, console connected; update: dev bundle 0.9.0 → real v1.0.0, swapped, signature valid, relaunched). Section 4: v1.0.1 released (both DMGs + sources, Latest).
 Done on macOS (2026-11-24): Cloudflare Access (service token in the profile + Keychain `<uuid>.access`, API
@@ -50,7 +40,7 @@ when `spiceTunnelUsesAccess`, editor sections). Tested on EDG_Lab with a made-up
 login OK, 4/4 tunnel handshakes with the headers, SPICE and noVNC connected) and offline (`accesscheck`). Not
 tested against a real Access application (the maintainer has none set up yet). Next: release v1.0.2.
 
-**Ported from Windows (2026-11-27), written on the Windows machine: not yet compiled or run on a Mac.**
+**Ported from Windows (2026-11-27)** (tested on the Mac 2026-12-07, see the top of this file).
 - *noVNC through Cloudflare Access:* with a service token Access never sets `CF_Authorization`, and WKWebView
   can't add headers to the console's WebSocket, so it got a 403 ("Failed to connect to server").
   `WebConsoleProxy.swift`: plain HTTP on 127.0.0.1 (Proxmox' noVNC and xterm.js then use `ws://`; checked in
@@ -60,7 +50,6 @@ tested against a real Access application (the maintainer has none set up yet). N
 - *Expired ticket:* `ServerSession.withLogin` renews the ticket after an hour and, on a 401, logs in again with
   the password (2FA or no password → login form, "The session has expired: log in again."). Used by Refresh, the
   timer, SPICE and the web consoles.
-- **Test plan:** section *Next on the Mac* at the top of this file.
 
 State at handoff: macOS `v1.0.0` released (both DMGs, sources). Windows `windows-v1.0.1` released with
 everything below. All work is on `main`.

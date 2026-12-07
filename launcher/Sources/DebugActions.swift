@@ -260,13 +260,126 @@ enum DebugActions {
         log("spicetunnel: websockets bridged=\(bridge.count) with access headers=\(bridge.withAccessHeaders) client streams=\(session.tunnel?.bridgedCount ?? 0) " +
             "tunnel error=\(session.tunnel?.lastError ?? "none") console=\(app.consoles.last.map { "\($0.state.rawValue)" } ?? "none")")
         if access {
-            session.openWebConsole(.vm(vm))
-            try? await Task.sleep(nanoseconds: 8_000_000_000)
-            log("spicetunnel: noVNC console=\(app.consoles.last.map { "\($0.state.rawValue) \($0.errorMessage ?? "")" } ?? "none")")
+            // Through the proxy; then Disconnect (closes it) and open it again: a new proxy.
+            for round in 1...2 {
+                session.openWebConsole(.vm(vm))
+                try? await Task.sleep(nanoseconds: 10_000_000_000)
+                guard let console = app.consoles.last else { log("spicetunnel: noVNC console=none"); break }
+                log("spicetunnel: noVNC #\(round) console=\(console.state.rawValue) \(console.errorMessage ?? "")")
+                await probeWeb(console, label: "novnc-\(round)")
+                if round == 1 { app.close(console); try? await Task.sleep(nanoseconds: 2_000_000_000) }
+            }
         }
         keep += [session, bridge]   // leave the console usable
     }
     private static var keep: [AnyObject] = []
+
+    /// Logs what the web console page shows (noVNC's status line, its canvas, xterm.js) and, with
+    /// CHILI_DEBUG_SNAPSHOT, saves the web view's own snapshot (the window snapshots leave it black).
+    static func probeWeb(_ console: ConsoleSession, label: String) async {
+        guard let web = console.debugWebView else { return log("\(label): not a web console") }
+        let js = """
+            (function() {
+              var s = document.getElementById('noVNC_status');
+              var c = document.querySelector('#noVNC_container canvas, canvas');
+              return JSON.stringify({ url: location.href, title: document.title,
+                status: s ? (s.className + ' | ' + s.textContent.trim()) : null,
+                canvas: c ? (c.width + 'x' + c.height) : null,
+                xterm: !!document.querySelector('.xterm'),
+                login: !!document.querySelector('input[type=password]') });
+            })()
+            """
+        let result: String = await withCheckedContinuation { cont in
+            web.evaluateJavaScript(js) { value, error in
+                cont.resume(returning: (value as? String) ?? "error: \(error?.localizedDescription ?? "-")")
+            }
+        }
+        log("\(label): \(result)")
+        guard let dir = ProcessInfo.processInfo.environment["CHILI_DEBUG_SNAPSHOT"] else { return }
+        let image: NSImage? = await withCheckedContinuation { cont in
+            web.takeSnapshot(with: nil) { image, _ in cont.resume(returning: image) }
+        }
+        if let tiff = image?.tiffRepresentation, let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) {
+            try? png.write(to: URL(fileURLWithPath: dir).appendingPathComponent("\(label).png"))
+        }
+    }
+
+    /// storagetest — live: uploads a generated chili-test-upload.iso (50 MB) with progress, cancels a second
+    /// upload (600 MB) after 30 %, has Proxmox download a small ISO from a URL as chili-test-url.iso, then
+    /// deletes every ISO on the node whose file name starts with chili-test- (and only those).
+    /// Same steps as the Windows app's storagetest.
+    static func storageTest(_ session: ServerSession) async {
+        let prefix = "chili-test-"
+        let m = session.storage
+        await m.load()
+        let stores = m.storages(for: StorageFiles.iso)
+        log("storagetest: node=\(m.node) iso storages=\(stores.map { "\($0.storage) \($0.type ?? "?") free=\($0.avail ?? 0)" }) error=\(m.error ?? "none") cloudflare=\(m.behindCloudflare)")
+        guard let store = stores.first(where: { $0.storage == "local" }) ?? stores.first else { return }
+
+        func follow(_ name: String, during: ((Transfer) -> Void)? = nil) async -> Transfer? {
+            guard let t = m.transfers.first(where: { $0.name == name }) else { log("storagetest: \(name) did not start"); return nil }
+            var last = Date.distantPast
+            while t.isActive {
+                if Date().timeIntervalSince(last) > 1 { log("storagetest: \(name) \(t.phase) \(t.detail)"); last = Date() }
+                during?(t)
+                try? await Task.sleep(nanoseconds: 200_000_000)
+            }
+            log("storagetest: \(name) → \(t.phase) \(t.error ?? "")")
+            return t
+        }
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("chili-storagetest")
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        func makeFile(_ name: String, mb: Int) -> URL {
+            let url = dir.appendingPathComponent(name)
+            FileManager.default.createFile(atPath: url.path, contents: nil)
+            if let h = try? FileHandle(forWritingTo: url) {
+                var block = Data(count: 1 << 20)
+                for _ in 0..<mb {
+                    block.withUnsafeMutableBytes { _ = SecRandomCopyBytes(kSecRandomDefault, $0.count, $0.baseAddress!) }
+                    h.write(block)
+                }
+                try? h.close()
+            }
+            return url
+        }
+        func mine() -> [ProxmoxClient.StorageItem] {
+            stores.flatMap { m.files(StorageFiles.iso, on: $0.storage) }.filter { $0.fileName.hasPrefix(prefix) }
+        }
+
+        let small = makeFile(prefix + "upload.iso", mb: 50)
+        let started = Date()
+        m.upload(file: small, storage: store.storage, content: StorageFiles.iso, fileName: prefix + "upload.iso")
+        _ = await follow(prefix + "upload.iso")
+        log("storagetest: 50 MB upload took \(String(format: "%.1f", Date().timeIntervalSince(started))) s")
+
+        let big = makeFile(prefix + "cancel.iso", mb: 600)
+        m.upload(file: big, storage: store.storage, content: StorageFiles.iso, fileName: prefix + "cancel.iso")
+        _ = await follow(prefix + "cancel.iso") { t in
+            if (t.fraction ?? 0) > 0.3 && t.phase == .sending { m.cancel(t) }
+        }
+
+        let url = ProcessInfo.processInfo.environment["CHILI_DEBUG_ISO_URL"] ?? "https://boot.netboot.xyz/ipxe/netboot.xyz.iso"
+        do {
+            let node = m.node
+            let meta = try await session.withLogin { try await session.api.urlMetadata(node: node, url: url) }
+            log("storagetest: metadata \(url): name=\(meta.filename ?? "-") size=\(meta.size ?? -1) type=\(meta.mimetype ?? "-")")
+            try await m.downloadURL(url, storage: store.storage, content: StorageFiles.iso, fileName: prefix + "url.iso",
+                                    size: meta.size, checksum: nil, algorithm: nil, verifyCertificates: true)
+            _ = await follow(prefix + "url.iso")
+        } catch {
+            log("storagetest: url download FAILED \(error.localizedDescription)")
+        }
+
+        await m.load()
+        log("storagetest: on the server: \(mine().map { "\($0.volid) \($0.size ?? 0)" })")
+        try? FileManager.default.removeItem(at: dir)
+        for f in mine() {
+            do { try await m.delete(f); log("storagetest: deleted \(f.volid)") }
+            catch { log("storagetest: deleting \(f.volid) FAILED \(error.localizedDescription)") }
+        }
+        await m.load()
+        log("storagetest: done, chili-test files left: \(mine().count)")
+    }
 
     /// accesscheck — offline: how answers from a login page in front of Proxmox are classified.
     static func accessCheck() {

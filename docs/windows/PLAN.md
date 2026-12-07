@@ -298,7 +298,8 @@ Mirror the macOS layout (screenshots in `docs/screenshots/`):
 
 **Status:** done on Windows (`Views/StorageWindow.cs`, `ViewModels/StorageModel.cs`,
 `Chili.Core/Proxmox/StorageFiles.cs`), screenshots checked in demo mode (it/en), live-tested on EDG_Lab
-through the LAN and through Cloudflare. Next: the macOS port.
+through the LAN and through Cloudflare. macOS port done 2026-12-07 (`launcher/Sources/Storage.swift`,
+`StorageView.swift`; see `docs/macos/HANDOFF.md`).
 
 Measured on EDG_Lab: ~42 MB/s upload over the LAN; ~1.7 MB/s through the Cloudflare Tunnel, where a
 600 MB upload is cut after ~60 MB (connection reset, no 413), now reported as the 100 MB limit. .NET's
@@ -377,4 +378,4 @@ Details that matter:
 ### Later
 
 - "Upload…" straight from the VM wizard's ISO picker; drag and drop of files onto the window.
-- macOS port (`StorageWindow.swift`, upload with `URLSession` upload task + progress delegate).
+- Uploads over 100 MB through Cloudflare: a TCP hostname for 8006 carried over WebSocket, like the SPICE tunnel.

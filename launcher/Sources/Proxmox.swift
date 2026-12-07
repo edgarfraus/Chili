@@ -211,15 +211,21 @@ final class ProxmoxClient: NSObject, URLSessionTaskDelegate {
         let content: String?
         let avail: Int64?
         let total: Int64?
+        var used: Int64? = nil
         let active: Int?
         var id: String { storage }
+        /// Whether the storage holds `content` (iso, vztmpl, images…).
+        func accepts(_ content: String) -> Bool { (self.content ?? "").split(separator: ",").contains { $0 == content } }
     }
 
     struct StorageItem: Decodable, Hashable, Identifiable {
         let volid: String
         let size: Int64?
+        var ctime: Int64? = nil
         var id: String { volid }
         var fileName: String { volid.split(separator: "/").last.map(String.init) ?? volid }
+        /// The storage part of the volid ("local" in "local:iso/x.iso").
+        var storageName: String { String(volid.split(separator: ":").first ?? "") }
     }
 
     struct NetworkInterface: Decodable, Hashable, Identifiable {
@@ -399,6 +405,121 @@ final class ProxmoxClient: NSObject, URLSessionTaskDelegate {
         throw ProxmoxError.http(0, NSLocalizedString("The task is taking too long; check it in Proxmox.", comment: ""))
     }
 
+    // MARK: ISO images and templates
+
+    /// Percent-encodes one path segment or query value (volids and UPIDs contain ':' and '/').
+    private static func seg(_ s: String) -> String {
+        s.addingPercentEncoding(withAllowedCharacters: CharacterSet(charactersIn:
+            "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~")) ?? s
+    }
+
+    /// ISO images or container templates (`content` = iso / vztmpl) on a storage.
+    func storageContent(node: String, storage: String, content: String) async throws -> [StorageItem] {
+        let list: [StorageItem] = try await request("GET",
+            "/api2/json/nodes/\(Self.seg(node))/storage/\(Self.seg(storage))/content?content=\(Self.seg(content))")
+        return list.sorted { $0.fileName.localizedCaseInsensitiveCompare($1.fileName) == .orderedAscending }
+    }
+
+    /// Deletes a volume ("local:iso/x.iso"). Returns the task id on recent Proxmox versions,
+    /// nil on old ones (which delete synchronously).
+    func deleteVolume(node: String, volid: String) async throws -> String? {
+        let storage = volid.split(separator: ":").first.map(String.init) ?? ""
+        let data = try await raw("DELETE", "/api2/json/nodes/\(Self.seg(node))/storage/\(Self.seg(storage))/content/\(Self.seg(volid))")
+        return (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["data"] as? String
+    }
+
+    struct URLMetadata: Decodable {
+        let filename: String?
+        let size: Int64?
+        let mimetype: String?
+    }
+
+    /// File name and size Proxmox sees at a URL (the server fetches the headers itself).
+    func urlMetadata(node: String, url: String, verifyCertificates: Bool = true) async throws -> URLMetadata {
+        try await request("GET", "/api2/json/nodes/\(Self.seg(node))/query-url-metadata?url=\(Self.seg(url))&verify-certificates=\(verifyCertificates ? 1 : 0)")
+    }
+
+    /// Has Proxmox download a file from a URL straight onto a storage; returns the task id.
+    /// Needs Sys.Modify on / (or Sys.AccessNetwork on the node) besides the storage permission.
+    func downloadURL(node: String, storage: String, content: String, url: String, fileName: String,
+                     checksum: String? = nil, algorithm: String? = nil, verifyCertificates: Bool = true) async throws -> String {
+        var form = ["url": url, "content": content, "filename": fileName, "verify-certificates": verifyCertificates ? "1" : "0"]
+        if let checksum, !checksum.isEmpty, let algorithm, !algorithm.isEmpty {
+            form["checksum"] = checksum
+            form["checksum-algorithm"] = algorithm
+        }
+        return try await request("POST", "/api2/json/nodes/\(Self.seg(node))/storage/\(Self.seg(storage))/download-url", form: form)
+    }
+
+    struct TaskState {
+        let running: Bool
+        let exitStatus: String?
+        var succeeded: Bool { !running && exitStatus == "OK" }
+    }
+
+    func taskState(node: String, upid: String) async throws -> TaskState {
+        let st: TaskStatus = try await request("GET", "/api2/json/nodes/\(Self.seg(node))/tasks/\(Self.seg(upid))/status")
+        return TaskState(running: st.status != "stopped", exitStatus: st.exitstatus)
+    }
+
+    /// Task log lines from line `start` on (to follow a running task).
+    func taskLog(node: String, upid: String, from start: Int, limit: Int = 500) async throws -> [String] {
+        struct Line: Decodable { let t: String }
+        let lines: [Line] = try await request("GET", "/api2/json/nodes/\(Self.seg(node))/tasks/\(Self.seg(upid))/log?start=\(start)&limit=\(limit)")
+        return lines.map(\.t).filter { $0 != "no content" }
+    }
+
+    /// Stops a running task (e.g. a download).
+    func stopTask(node: String, upid: String) async throws {
+        _ = try await raw("DELETE", "/api2/json/nodes/\(Self.seg(node))/tasks/\(Self.seg(upid))")
+    }
+
+    /// Whether answers came through Cloudflare (`Server: cloudflare` / `CF-RAY`), which refuses request
+    /// bodies over 100 MB on the free plan.
+    private(set) var behindCloudflare = false
+
+    /// Uploads a file to a storage; returns the task id of Proxmox' copy into place. The request is
+    /// written by hand on its own TLS connection (see `RawUpload`); `progress` gets the file bytes sent
+    /// so far, on the upload's queue. Cancelling the Swift task cancels the upload.
+    func upload(node: String, storage: String, content: String, file: URL, fileName: String,
+                progress: @escaping @Sendable (Int64) -> Void) async throws -> String {
+        let size = (try FileManager.default.attributesOfItem(atPath: file.path)[.size] as? NSNumber)?.int64Value ?? 0
+        let body = UploadBody(fileLength: size, fileName: fileName, content: content)
+        var req = URLRequest(url: try baseURL())
+        authorize(&req, method: "POST")
+        let host = self.host, port = self.port
+        let upload = try RawUpload(host: host, port: port,
+                                   path: "/api2/json/nodes/\(Self.seg(node))/storage/\(Self.seg(storage))/upload",
+                                   headers: req.allHTTPHeaderFields ?? [:], file: file, body: body,
+                                   accepts: { trust in
+                                       if SecTrustEvaluateWithError(trust, nil) { return true }
+                                       guard let fp = Self.fingerprint(of: trust) else { return false }
+                                       return TrustStore.isTrusted(fp, host: host, port: port)
+                                   }, progress: progress)
+        let r = try await upload.run()
+        let http = HTTPURLResponse(url: try baseURL(), statusCode: r.status, httpVersion: "HTTP/1.1", headerFields: r.headers)!
+        noteCloudflare(http)
+        if r.status == 413 { throw tooLarge() }
+        if Self.isWebPage(http, r.body) { throw webPageError(http, r.body) }
+        guard (200..<300).contains(r.status) else { throw ProxmoxError.http(r.status, Self.errorMessage(http, r.body)) }
+        guard let upid = (try? JSONSerialization.jsonObject(with: r.body) as? [String: Any])?["data"] as? String
+        else { throw ProxmoxError.badResponse }
+        return upid
+    }
+
+    private func noteCloudflare(_ http: HTTPURLResponse) {
+        if http.value(forHTTPHeaderField: "CF-RAY") != nil
+            || (http.value(forHTTPHeaderField: "Server") ?? "").lowercased().contains("cloudflare") {
+            behindCloudflare = true
+        }
+    }
+
+    func tooLarge() -> ProxmoxError {
+        .http(413, behindCloudflare
+              ? NSLocalizedString("The file is too large for Cloudflare, which accepts at most 100 MB per upload. Use Download from URL instead, or connect to Proxmox directly.", comment: "")
+              : NSLocalizedString("The file is too large for the proxy in front of Proxmox. Use Download from URL instead, or connect to Proxmox directly.", comment: ""))
+    }
+
     // MARK: Web consoles (noVNC / xterm.js served by Proxmox itself)
 
     enum WebConsoleKind { case vm(ProxmoxVM), nodeShell(String) }
@@ -508,18 +629,8 @@ final class ProxmoxClient: NSObject, URLSessionTaskDelegate {
             req.httpBody = Data(body.utf8)
             req.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
         }
-        for (k, v) in extraHeaders { req.setValue(v, forHTTPHeaderField: k) }
-        if authenticated {
-            switch auth {
-            case .ticket(let ticket, let csrf):
-                req.setValue("PVEAuthCookie=\(ticket)", forHTTPHeaderField: "Cookie")
-                if method != "GET" { req.setValue(csrf, forHTTPHeaderField: "CSRFPreventionToken") }
-            case .token(let id, let secret):
-                req.setValue("PVEAPIToken=\(id)=\(secret)", forHTTPHeaderField: "Authorization")
-            case nil:
-                break
-            }
-        }
+        if authenticated { authorize(&req, method: method) }
+        else { for (k, v) in extraHeaders { req.setValue(v, forHTTPHeaderField: k) } }
 
         let (data, response): (Data, URLResponse)
         do {
@@ -530,6 +641,8 @@ final class ProxmoxClient: NSObject, URLSessionTaskDelegate {
             throw e
         }
         guard let http = response as? HTTPURLResponse else { throw ProxmoxError.badResponse }
+        noteCloudflare(http)
+        if http.statusCode == 413 { throw tooLarge() }
         // Proxmox' API never redirects and never answers with HTML: a login page in front of it
         // (Cloudflare Access, a reverse proxy…) did.
         if Self.isWebPage(http, data) { throw webPageError(http, data) }
@@ -537,6 +650,20 @@ final class ProxmoxClient: NSObject, URLSessionTaskDelegate {
             throw ProxmoxError.http(http.statusCode, Self.errorMessage(http, data))
         }
         return data
+    }
+
+    /// The extra headers and the credentials (ticket cookie + CSRF token, or API token).
+    private func authorize(_ req: inout URLRequest, method: String) {
+        for (k, v) in extraHeaders { req.setValue(v, forHTTPHeaderField: k) }
+        switch auth {
+        case .ticket(let ticket, let csrf):
+            req.setValue("PVEAuthCookie=\(ticket)", forHTTPHeaderField: "Cookie")
+            if method != "GET" { req.setValue(csrf, forHTTPHeaderField: "CSRFPreventionToken") }
+        case .token(let id, let secret):
+            req.setValue("PVEAPIToken=\(id)=\(secret)", forHTTPHeaderField: "Authorization")
+        case nil:
+            break
+        }
     }
 
     static func isWebPage(_ response: HTTPURLResponse, _ data: Data) -> Bool {
@@ -566,7 +693,7 @@ final class ProxmoxClient: NSObject, URLSessionTaskDelegate {
         completionHandler(nil)
     }
 
-    private static func errorMessage(_ response: HTTPURLResponse, _ data: Data) -> String {
+    static func errorMessage(_ response: HTTPURLResponse, _ data: Data) -> String {
         // Proxmox puts the human-readable reason in the HTTP status line, which
         // URLSession doesn't expose; fall back to the JSON body.
         if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {

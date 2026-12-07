@@ -181,6 +181,8 @@ struct ServerDetailView: View {
                     }
                     .help("Create a virtual machine or a container")
                     NodeMenu(session: session, logNode: $logNode)
+                    Button { StorageWindowController.show(session) } label: { Label("ISO & Templates", systemImage: "opticaldisc") }
+                        .help("ISO images and container templates: upload, download, delete")
                     Button { session.refresh() } label: { Label("Refresh", systemImage: "arrow.clockwise") }
                         .help("Refresh the VM list")
                     Button { session.logout() } label: { Label("Log Out", systemImage: "rectangle.portrait.and.arrow.right") }
