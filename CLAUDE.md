@@ -67,8 +67,11 @@ Build: `dotnet build windows/src/Chili/Chili.csproj -p:Platform=x64`; tests: `do
 Same dev aids as on macOS: `CHILI_DEMO`, `CHILI_LANG=it|en`, `CHILI_DEBUG_SNAPSHOT` (rendered from the XAML
 tree, so it works in a disconnected RDP session), `CHILI_DEBUG_ACTION` (`editor`, `edit`, `quick`, `login`,
 `cert`, `alert`, `wizard[-custom|-win]`, `ctwizard`, `logs`, `syslog`, `spice:<id>` with optional
-`CHILI_DEBUG_CLOSE_AFTER=<s>`, `expire:<server name>` (expired ticket + Refresh: must log in again by itself), live tests `create:<linux,win11,win11-nodrivers,custom>`, `ctcreate`, `cleanup`;
-see `MainWindow.RunDebugAction` and `DebugActions.cs`).
+`CHILI_DEBUG_CLOSE_AFTER=<s>`, `expire:<server name>` (expired ticket + Refresh: must log in again by itself), live tests `create:<linux,win11,win11-nodrivers,custom>`, `ctcreate`, `cleanup`,
+`storage[-templates|-upload|-url]` (ISO & template window; in demo mode with two transfers running), `storagetest` (live:
+upload, cancelled upload, download from URL, all `chili-test-*`, then deleted), `journaltail:<regex>` (node journal lines into
+the debug log); see `MainWindow.RunDebugAction` and `DebugActions.cs`). Actions run on the server shown last:
+`CHILI_DEBUG_SERVER=<saved server name>` picks one (EDG_Labs = LAN, EDG-LABS_Remote = through Cloudflare).
 
 ## Status (2026-11-22)
 

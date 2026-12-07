@@ -26,6 +26,12 @@ public static class Format
         return (v < 1 ? "0 KB" : v < 1024 ? "1 KB" : Bytes(v)) + "/s";
     }
 
+    /// <summary>Time left: "45 s", "3 min 5 s", "1 h 4 min".</summary>
+    public static string Duration(TimeSpan d) =>
+        d.TotalHours >= 1 ? $"{(int)d.TotalHours} h {d.Minutes} min"
+        : d.TotalMinutes >= 1 ? $"{(int)d.TotalMinutes} min {d.Seconds} s"
+        : $"{Math.Max(1, (int)Math.Ceiling(d.TotalSeconds))} s";
+
     public static string Percent(double fraction) =>
         $"{(int)Math.Round(Math.Clamp(fraction, 0, 1) * 100)}%";
 }

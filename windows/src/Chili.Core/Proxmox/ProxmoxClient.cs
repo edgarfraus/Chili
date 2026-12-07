@@ -27,7 +27,9 @@ public sealed class ProxmoxClient : IDisposable
     public int Port { get; }
 
     private Auth? auth;
+    private readonly SocketsHttpHandler handler;
     private readonly HttpClient http;
+    private HttpClient? uploadHttp;
     private readonly ITrustStore trust;
     private string? lastRejectedFingerprint;
 
@@ -36,7 +38,7 @@ public sealed class ProxmoxClient : IDisposable
         Host = NormalizedHost(host);
         Port = port;
         this.trust = trust;
-        var handler = new SocketsHttpHandler
+        handler = new SocketsHttpHandler
         {
             UseCookies = false,
             AllowAutoRedirect = false,   // see IsWebPage
@@ -49,7 +51,15 @@ public sealed class ProxmoxClient : IDisposable
     /// <summary>"https" (Proxmox always uses TLS); tests use plain "http" against a local listener.</summary>
     public string Scheme { get; init; } = "https";
 
-    public void Dispose() => http.Dispose();
+    public void Dispose()
+    {
+        uploadHttp?.Dispose();
+        http.Dispose();
+    }
+
+    /// <summary>True once a response came through Cloudflare (a Cloudflare Tunnel in front of Proxmox),
+    /// which refuses request bodies over 100 MB.</summary>
+    public bool BehindCloudflare { get; private set; }
 
     private Uri BaseUri()
     {
@@ -247,7 +257,73 @@ public sealed class ProxmoxClient : IDisposable
         RequestAsync<string>("POST", $"/api2/json/nodes/{Seg(node)}/aplinfo",
                              new() { ["storage"] = storage, ["template"] = template });
 
+    // MARK: ISO images and templates
+
+    /// <summary>ISO images or container templates (<paramref name="content"/> = iso / vztmpl) on a storage.</summary>
+    public async Task<List<StorageItem>> StorageContentAsync(string node, string storage, string content) =>
+        SortByFileName(await RequestAsync<List<StorageItem>>("GET",
+            $"/api2/json/nodes/{Seg(node)}/storage/{Seg(storage)}/content?content={Seg(content)}"));
+
+    /// <summary>Deletes a volume ("local:iso/x.iso"). Returns the task id on recent Proxmox versions,
+    /// null on old ones (which delete synchronously).</summary>
+    public async Task<string?> DeleteVolumeAsync(string node, string volid)
+    {
+        var storage = volid.Split(':')[0];
+        var bytes = await RawAsync("DELETE", $"/api2/json/nodes/{Seg(node)}/storage/{Seg(storage)}/content/{Seg(volid)}");
+        try { return JsonNode.Parse(bytes)?["data"] is JsonValue v && v.TryGetValue<string>(out var upid) ? upid : null; }
+        catch (JsonException) { return null; }
+    }
+
+    /// <summary>File name and size Proxmox sees at a URL (the server fetches the headers itself).</summary>
+    public Task<UrlMetadata> UrlMetadataAsync(string node, string url, bool verifyCertificates = true) =>
+        RequestAsync<UrlMetadata>("GET",
+            $"/api2/json/nodes/{Seg(node)}/query-url-metadata?url={Seg(url)}&verify-certificates={(verifyCertificates ? 1 : 0)}");
+
+    /// <summary>Has Proxmox download a file from a URL straight onto a storage; returns the task id.
+    /// Needs Sys.Modify on / (or Sys.AccessNetwork on the node) besides the storage permission.</summary>
+    public Task<string> DownloadUrlAsync(string node, string storage, string content, string url, string fileName,
+                                         string? checksum = null, string? checksumAlgorithm = null, bool verifyCertificates = true)
+    {
+        var form = new Dictionary<string, string>
+        {
+            ["url"] = url, ["content"] = content, ["filename"] = fileName,
+            ["verify-certificates"] = verifyCertificates ? "1" : "0",
+        };
+        if (checksum is { Length: > 0 } && checksumAlgorithm is { Length: > 0 })
+        {
+            form["checksum"] = checksum;
+            form["checksum-algorithm"] = checksumAlgorithm;
+        }
+        return RequestAsync<string>("POST", $"/api2/json/nodes/{Seg(node)}/storage/{Seg(storage)}/download-url", form);
+    }
+
+    /// <summary>Uploads a file to a storage; returns the task id of Proxmox' copy into place.
+    /// The body is streamed (no timeout: big ISOs take a while); <paramref name="started"/> gets the
+    /// content, whose <see cref="UploadContent.Sent"/> tells the progress. Cancel with <paramref name="ct"/>.</summary>
+    public async Task<string> UploadAsync(string node, string storage, string content, string path, string fileName,
+                                          Action<UploadContent>? started = null, CancellationToken ct = default)
+    {
+        var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 16, useAsync: true);
+        var body = new UploadContent(stream, stream.Length, fileName, content);
+        uploadHttp ??= new HttpClient(handler, disposeHandler: false) { Timeout = Timeout.InfiniteTimeSpan };
+        using var req = new HttpRequestMessage(HttpMethod.Post, new Uri(BaseUri(), $"/api2/json/nodes/{Seg(node)}/storage/{Seg(storage)}/upload"))
+        {
+            Content = body,
+        };
+        Authorize(req);
+        started?.Invoke(body);
+        var bytes = await SendAsync(uploadHttp, req, ct);
+        try { return JsonNode.Parse(bytes)?["data"]?.GetValue<string>() ?? throw new BadResponseException(); }
+        catch (Exception e) when (e is JsonException or InvalidOperationException) { throw new BadResponseException(); }
+    }
+
     // MARK: Tasks and logs
+
+    public async Task<TaskState> TaskStateAsync(string node, string upid)
+    {
+        var st = await RequestAsync<JsonObject>("GET", $"/api2/json/nodes/{Seg(node)}/tasks/{Seg(upid)}/status");
+        return new TaskState((string?)st["status"] != "stopped", (string?)st["exitstatus"]);
+    }
 
     /// <summary>Proxmox' task history for one VM or container, newest first.</summary>
     public async Task<List<TaskEntry>> TasksAsync(ProxmoxVM vm, int limit = 100)
@@ -263,6 +339,18 @@ public sealed class ProxmoxClient : IDisposable
             $"/api2/json/nodes/{Seg(node)}/tasks/{Seg(upid)}/log?limit={limit}");
         return lines.Select(l => (string?)l["t"] ?? "").ToList();
     }
+
+    /// <summary>Task log lines from line <paramref name="start"/> on (to follow a running task).</summary>
+    public async Task<List<string>> TaskLogFromAsync(string node, string upid, int start, int limit = 500)
+    {
+        var lines = await RequestAsync<List<JsonObject>>("GET",
+            $"/api2/json/nodes/{Seg(node)}/tasks/{Seg(upid)}/log?start={start}&limit={limit}");
+        return lines.Select(l => (string?)l["t"] ?? "").Where(t => t != "no content").ToList();
+    }
+
+    /// <summary>Stops a running task (e.g. a download).</summary>
+    public Task StopTaskAsync(string node, string upid) =>
+        RawAsync("DELETE", $"/api2/json/nodes/{Seg(node)}/tasks/{Seg(upid)}");
 
     /// <summary>The latest entries of the node's system journal (newest last).
     /// (/syslog pages from the oldest entry; /journal?lastentries gives the tail.)</summary>
@@ -405,26 +493,34 @@ public sealed class ProxmoxClient : IDisposable
         using var req = new HttpRequestMessage(new HttpMethod(method), new Uri(BaseUri(), path));
         if (form is not null)
             req.Content = new StringContent(FormEncode(form), Encoding.ASCII, "application/x-www-form-urlencoded");
-        if (authenticated)
+        if (authenticated) Authorize(req);
+        else foreach (var (k, v) in ExtraHeaders) req.Headers.TryAddWithoutValidation(k, v);
+        return await SendAsync(http, req, ct);
+    }
+
+    /// <summary>Ticket cookie + CSRF token, or the API token; plus <see cref="ExtraHeaders"/>.</summary>
+    private void Authorize(HttpRequestMessage req)
+    {
+        switch (auth)
         {
-            switch (auth)
-            {
-                case TicketAuth t:
-                    req.Headers.TryAddWithoutValidation("Cookie", $"PVEAuthCookie={t.Ticket}");
-                    if (method != "GET") req.Headers.TryAddWithoutValidation("CSRFPreventionToken", t.Csrf);
-                    break;
-                case TokenAuth t:
-                    req.Headers.TryAddWithoutValidation("Authorization", $"PVEAPIToken={t.Id}={t.Secret}");
-                    break;
-            }
+            case TicketAuth t:
+                req.Headers.TryAddWithoutValidation("Cookie", $"PVEAuthCookie={t.Ticket}");
+                if (req.Method != HttpMethod.Get) req.Headers.TryAddWithoutValidation("CSRFPreventionToken", t.Csrf);
+                break;
+            case TokenAuth t:
+                req.Headers.TryAddWithoutValidation("Authorization", $"PVEAPIToken={t.Id}={t.Secret}");
+                break;
         }
         foreach (var (k, v) in ExtraHeaders) req.Headers.TryAddWithoutValidation(k, v);
+    }
 
+    private async Task<byte[]> SendAsync(HttpClient client, HttpRequestMessage req, CancellationToken ct)
+    {
         HttpResponseMessage res;
         try
         {
             lastRejectedFingerprint = null;
-            res = await http.SendAsync(req, ct);
+            res = await client.SendAsync(req, ct);
         }
         catch (HttpRequestException e) when (lastRejectedFingerprint is { } fp && e.InnerException is AuthenticationException)
         {
@@ -440,7 +536,13 @@ public sealed class ProxmoxClient : IDisposable
         }
         using (res)
         {
+            if (res.Headers.Contains("CF-RAY") || res.Headers.Server.Any(p => p.Product?.Name.Equals("cloudflare", StringComparison.OrdinalIgnoreCase) == true))
+                BehindCloudflare = true;
             var body = await res.Content.ReadAsByteArrayAsync(ct);
+            if (res.StatusCode == HttpStatusCode.RequestEntityTooLarge)
+                throw new HttpProxmoxException(413, BehindCloudflare
+                    ? L.T("The file is too large for Cloudflare, which accepts at most 100 MB per upload. Use Download from URL instead, or connect to Proxmox directly.")
+                    : L.T("The file is too large for the proxy in front of Proxmox. Use Download from URL instead, or connect to Proxmox directly."));
             // Proxmox' API never redirects and never answers with HTML: a login page in front of it
             // (Cloudflare Access, a reverse proxy…) did.
             if (IsWebPage(res, body)) throw WebPageInstead(res, body);

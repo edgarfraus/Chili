@@ -28,6 +28,8 @@ public sealed partial class ServerView : UserControl
         NewCtItem.Text = L.T("New Container…");
         NodeButton.Label = L.T("Node");
         ToolTipService.SetToolTip(NodeButton, L.T("Shell and system log of a node"));
+        StorageButton.Label = L.T("ISO & Templates");
+        ToolTipService.SetToolTip(StorageButton, L.T("ISO images and container templates: upload, download, delete"));
         RefreshButton.Label = L.T("Refresh");
         ToolTipService.SetToolTip(RefreshButton, L.T("Refresh the VM list"));
         LogoutButton.Label = L.T("Log Out");
@@ -83,7 +85,7 @@ public sealed partial class ServerView : UserControl
         ListPanel.Visibility = ready ? Visibility.Visible : Visibility.Collapsed;
         ConnectingPanel.Visibility = connecting ? Visibility.Visible : Visibility.Collapsed;
         LoginPanel.Visibility = !ready && !connecting ? Visibility.Visible : Visibility.Collapsed;
-        NewButton.Visibility = NodeButton.Visibility = RefreshButton.Visibility = LogoutButton.Visibility = ready ? Visibility.Visible : Visibility.Collapsed;
+        NewButton.Visibility = NodeButton.Visibility = StorageButton.Visibility = RefreshButton.Visibility = LogoutButton.Visibility = ready ? Visibility.Visible : Visibility.Collapsed;
 
         bool otp = state == ServerSession.SessionState.NeedsOtp;
         SecretBox.Visibility = otp ? Visibility.Collapsed : Visibility.Visible;
@@ -177,6 +179,8 @@ public sealed partial class ServerView : UserControl
             NodeMenu.Items.Add(sub);
         }
     }
+
+    private void OnStorage(object sender, RoutedEventArgs e) => StorageWindow.Show(Session);
 
     private void OnRefresh(object sender, RoutedEventArgs e) => Session.Refresh();
 

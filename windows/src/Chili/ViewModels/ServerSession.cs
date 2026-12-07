@@ -56,6 +56,10 @@ public sealed partial class ServerSession : ObservableObject
     }
 
     public ProxmoxClient Api => client;
+
+    private StorageModel? storage;
+    /// <summary>ISO images, templates and transfers (created when the Storage window first opens).</summary>
+    public StorageModel Storage => storage ??= new StorageModel(this);
     public string? StoredSecret => Credentials.Load(Profile.Id);
     public bool IsEmpty => VMs.Count == 0;
 

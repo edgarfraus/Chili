@@ -368,6 +368,13 @@ public sealed partial class MainWindow : Window
     {
         await Task.Delay(800);
         Debug.Log($"debug action: {action}");
+        // CHILI_DEBUG_SERVER=<name>: run the action on that saved server (default: the one shown).
+        if (Environment.GetEnvironmentVariable("CHILI_DEBUG_SERVER") is { Length: > 0 } serverName
+            && Nav.MenuItems.OfType<NavigationViewItem>().FirstOrDefault(i => i.Content as string == serverName) is { } serverItem)
+        {
+            Nav.SelectedItem = serverItem;
+            await Task.Delay(500);
+        }
         switch (action)
         {
             case "editor":
@@ -435,6 +442,28 @@ public sealed partial class MainWindow : Window
                 break;
             case "logs" when Detail.Content is ServerView lv && lv.Session.VMs.FirstOrDefault() is { } first:
                 new VMLogsWindow(lv.Session, first).Activate();
+                break;
+            case "storage" or "storage-templates" or "storage-upload" or "storage-url" when Detail.Content is ServerView stv:
+            {
+                var w = StorageWindow.Show(stv.Session);
+                if (action == "storage-templates") w.DebugSelectTemplates();
+                if (Demo.IsOn && action is "storage" or "storage-templates") stv.Session.Storage.StartDemoTransfers();
+                await Task.Delay(1500);
+                if (action == "storage-upload") await w.DebugUploadDialogAsync();
+                if (action == "storage-url") await w.DebugUrlDialogAsync();
+                break;
+            }
+            case var j when j.StartsWith("journaltail:"):
+                if (await ReadySessionAsync() is { } js)
+                {
+                    var node = (await js.LoadNodesAsync()).First();
+                    var lines = await js.Api.JournalAsync(node, 3000);
+                    var pattern = j[12..];
+                    Debug.Log("journal:\n  " + string.Join("\n  ", lines.Where(l => pattern.Length == 0 || System.Text.RegularExpressions.Regex.IsMatch(l, pattern)).TakeLast(60)));
+                }
+                break;
+            case "storagetest":
+                await DebugStorageTestAsync();
                 break;
             case "syslog" when Detail.Content is ServerView sv2:
                 new NodeLogWindow(sv2.Session, (await sv2.Session.LoadNodesAsync()).FirstOrDefault() ?? "pve1").Activate();

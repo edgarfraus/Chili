@@ -293,3 +293,88 @@ Mirror the macOS layout (screenshots in `docs/screenshots/`):
   it public). Latest work is on `main`.
 - Pending for macOS v1.0.0: first GitHub Actions run (arm64 has never been built; expect fixes in
   `scripts/build-stack.sh` for Apple Silicon), then tag `v1.0.0`.
+
+## 12. ISO images and container templates (planned and built on Windows 2026-12-07)
+
+**Status:** done on Windows (`Views/StorageWindow.cs`, `ViewModels/StorageModel.cs`,
+`Chili.Core/Proxmox/StorageFiles.cs`), screenshots checked in demo mode (it/en), live-tested on EDG_Lab
+through the LAN and through Cloudflare. Next: the macOS port.
+
+Measured on EDG_Lab: ~42 MB/s upload over the LAN; ~1.7 MB/s through the Cloudflare Tunnel, where a
+600 MB upload is cut after ~60 MB (connection reset, no 413), now reported as the 100 MB limit. .NET's
+`MultipartFormDataContent` (even with the boundary unquoted) is refused by pveproxy at once: keep the
+hand-written body.
+
+A "Storage" window per server to see, add and remove ISO images and container templates, without the
+Proxmox web UI. Windows first, then ported to macOS (as for noVNC and the re-login).
+
+### What the user gets
+
+- Toolbar button **Storage** (next to Node) → window "ISO Images & Templates" (~980×680), node picker
+  when the cluster has more than one node, two tabs: **ISO images** and **Container templates**.
+- Each tab lists the storages that accept that content (`iso` / `vztmpl`), with a usage bar
+  ("23 GB free of 94 GB"), and under each its files: name, size, date, a delete button.
+- **Upload…** (ISO and template tabs): file picker → small dialog with name, size and the target
+  storage (free space shown, refused if it doesn't fit) → the upload starts. A **transfers panel** at
+  the top of the window shows every running transfer with a real progress bar: bytes sent of total,
+  speed, time left, Cancel. After the last byte the bar becomes indeterminate ("Saving on the
+  server…") while Proxmox moves the file into place (task `imgcopy`), then the list refreshes.
+- **Download from URL…**: URL, file name (filled in from the server's `query-url-metadata`), storage,
+  optional checksum (SHA-256/512, SHA-1, MD5), verify TLS certificates. Proxmox downloads the file
+  itself; progress comes from the task log (wget prints "…  45% …"), so the same transfers panel
+  shows it.
+- **Templates catalogue** (template tab): Proxmox' `aplinfo` list with a filter; Download per entry,
+  shown as a transfer like the others.
+- **Delete**: confirmation; for an ISO Chili first reads the configs of the node's VMs and names the
+  ones that still have it in a drive ("Used by 101 ubuntu-server (ide2)"): deleting it anyway is
+  allowed but the dialog says those VMs won't boot from it.
+- Transfers belong to the server session, not to the window: closing the window doesn't stop them,
+  reopening it shows them again.
+
+### API
+
+| What | Call |
+|---|---|
+| Storages for a content type | `GET /nodes/{node}/storage?content=iso|vztmpl&enabled=1` (`avail`, `total`, `used`) |
+| Files | `GET /nodes/{node}/storage/{storage}/content?content=iso|vztmpl` (`volid`, `size`, `ctime`) |
+| Upload | `POST /nodes/{node}/storage/{storage}/upload`, multipart: `content` (`iso`/`vztmpl`) then the file part named `filename` → UPID (`imgcopy`) |
+| Download from URL | `POST /nodes/{node}/storage/{storage}/download-url` form `url`, `content`, `filename`, optional `checksum` + `checksum-algorithm`, `verify-certificates` → UPID (`download`) |
+| File name / size of a URL | `GET /nodes/{node}/query-url-metadata?url=…&verify-certificates=…` |
+| Catalogue / download template | `GET` / `POST /nodes/{node}/aplinfo` (already used by the container wizard) |
+| Delete | `DELETE /nodes/{node}/storage/{storage}/content/{volid}` → UPID (`imgdel`) on recent versions, null on old ones |
+
+Details that matter:
+
+- **Multipart by hand.** pveproxy parses the upload itself and is picky: the boundary must not be
+  quoted in `Content-Type` (.NET's `MultipartFormDataContent` quotes it), field names quoted in
+  `Content-Disposition`, `content` before the file. Chili writes the body itself (prefix + file +
+  suffix) with an exact `Content-Length`, which also gives byte-accurate progress.
+- **No timeout, no memory copy.** The upload streams the file in 1 MB chunks on a separate
+  `HttpClient` with an infinite timeout (the API client has 20 s); Cancel aborts the request.
+  The ticket is renewed before starting (a 401 retry would resend gigabytes).
+- **File names.** ISO: `.iso` or `.img`; templates: `.tar.gz`, `.tar.xz`, `.tar.zst`. Characters
+  outside `A–Z a–z 0–9 - _ .` become `_` (Proxmox refuses them).
+- **Cloudflare Tunnel.** Cloudflare refuses request bodies over 100 MB (free plan; HTTP 413 page).
+  The client remembers when responses came through Cloudflare (`Server: cloudflare` / `CF-RAY`); then
+  the upload dialog warns for files over 100 MB and suggests Download from URL, and a 413 is turned
+  into that explanation instead of the generic "web page instead of the API".
+- **Permissions.** Upload and delete need `Datastore.AllocateTemplate` on the storage; download-url
+  also needs `Sys.Modify` on `/` or `Sys.AccessNetwork` on the node: a 403 says which.
+- **Space.** pveproxy buffers uploads in `/var/tmp` before the copy; a huge ISO can fail there even
+  when the storage has room. The task log says so; Chili shows it.
+
+### Tests
+
+- Core (xUnit): multipart body (exact bytes, length, unquoted boundary), file-name sanitising and
+  extension checks, progress parsing of wget lines from the task log.
+- UI: demo mode (sample storages, a running upload and a URL download for screenshots), Italian and
+  English, `CHILI_DEBUG_ACTION=storage`.
+- Live on EDG_Lab, files always named `chili-test-*` and deleted afterwards
+  (`CHILI_DEBUG_ACTION=storagetest`): upload a generated 50 MB `chili-test-upload.iso` to `local`,
+  download a small ISO from a URL as `chili-test-url.iso`, check both are listed, delete only
+  volumes whose file name starts with `chili-test-`.
+
+### Later
+
+- "Upload…" straight from the VM wizard's ISO picker; drag and drop of files onto the window.
+- macOS port (`StorageWindow.swift`, upload with `URLSession` upload task + progress delegate).

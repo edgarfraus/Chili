@@ -37,6 +37,11 @@
                         <MenuFlyout x:Name="NodeMenu" Placement="BottomEdgeAlignedRight" Opening="OnNodeMenuOpening" />
                     </AppBarButton.Flyout>
                 </AppBarButton>
+                <AppBarButton x:Name="StorageButton" Click="OnStorage">
+                    <AppBarButton.Icon>
+                        <FontIcon Glyph="&#xE958;" />
+                    </AppBarButton.Icon>
+                </AppBarButton>
                 <AppBarButton x:Name="RefreshButton" Icon="Refresh" Click="OnRefresh" />
                 <AppBarButton x:Name="LogoutButton" Click="OnLogout">
                     <AppBarButton.Icon>

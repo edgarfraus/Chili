@@ -593,3 +593,104 @@ public class WebConsoleProxyTests
         return port;
     }
 }
+
+[Collection("Localization")]   // checks English message text
+public class StorageTests
+{
+    [Fact]
+    public void SanitizesAndChecksFileNames()
+    {
+        Assert.Equal("Win11_24H2_Italiano__x64_.iso", StorageFiles.SanitizedName("Win11_24H2_Italiano (x64).iso"));
+        Assert.Null(StorageFiles.NameProblem("debian-13.1.0-amd64-netinst.iso", StorageFiles.Iso));
+        Assert.Null(StorageFiles.NameProblem("disk.IMG", StorageFiles.Iso));
+        Assert.NotNull(StorageFiles.NameProblem("debian.zip", StorageFiles.Iso));
+        Assert.NotNull(StorageFiles.NameProblem("my disk.iso", StorageFiles.Iso));
+        Assert.Null(StorageFiles.NameProblem("alpine-3.22-default_20250617_amd64.tar.xz", StorageFiles.Template));
+        Assert.NotNull(StorageFiles.NameProblem("alpine.iso", StorageFiles.Template));
+    }
+
+    [Fact]
+    public void ReadsDownloadProgressFromTaskLog()
+    {
+        Assert.Null(StorageFiles.ProgressFromLog(["downloading https://example.org/x.iso to /var/lib/vz/template/iso/x.iso.tmp.123"]));
+        var p = StorageFiles.ProgressFromLog(
+        [
+            "  4096K ........ ........ ........ ........ ........ ........  1% 98.9M 2s",
+            " 49152K ........ ........ ........ ........ ........ ........ 18% 11.2M 21s",
+        ]);
+        Assert.Equal(0.18, p!.Value, 3);
+        Assert.Equal(1, StorageFiles.ProgressFromLog(["100% [=====>] 64.00M  12.3MB/s    in 5.2s"]));
+    }
+
+    [Fact]
+    public async Task UploadBodyIsWhatPveproxyExpects()
+    {
+        var content = Encoding.ASCII.GetBytes("ISO-BYTES-" + new string('x', 3000));
+        using var body = new UploadContent(new MemoryStream(content), content.Length, "test.iso", "iso", boundary: "BOUNDARY");
+        Assert.Equal("multipart/form-data; boundary=BOUNDARY", string.Join(";", body.Headers.GetValues("Content-Type")));
+        var bytes = await body.ReadAsByteArrayAsync();
+        Assert.Equal(bytes.Length, body.Headers.ContentLength);
+        var text = Encoding.ASCII.GetString(bytes);
+        Assert.StartsWith("--BOUNDARY\r\nContent-Disposition: form-data; name=\"content\"\r\n\r\niso\r\n" +
+                          "--BOUNDARY\r\nContent-Disposition: form-data; name=\"filename\"; filename=\"test.iso\"\r\n" +
+                          "Content-Type: application/octet-stream\r\n\r\nISO-BYTES-", text);
+        Assert.EndsWith("xxx\r\n--BOUNDARY--\r\n", text);
+        Assert.Equal(content.Length, body.Sent);
+    }
+
+    [Fact]
+    public async Task UploadsThroughTheClient()
+    {
+        var l = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+        l.Start();
+        int port = ((System.Net.IPEndPoint)l.LocalEndpoint).Port;
+        l.Stop();
+        using var http = new System.Net.HttpListener();
+        http.Prefixes.Add($"http://localhost:{port}/");
+        http.Start();
+        string? path = null, type = null, auth = null;
+        long received = 0;
+        _ = Task.Run(async () =>
+        {
+            var ctx = await http.GetContextAsync();
+            while (ctx.Request.Url!.AbsolutePath.EndsWith("/version"))
+            {
+                ctx.Response.ContentType = "application/json";
+                ctx.Response.OutputStream.Write(Encoding.UTF8.GetBytes("""{"data":{"version":"9.0"}}"""));
+                ctx.Response.Close();
+                ctx = await http.GetContextAsync();
+            }
+            path = ctx.Request.Url!.AbsolutePath;
+            type = ctx.Request.ContentType;
+            auth = ctx.Request.Headers["Authorization"];
+            var buf = new byte[65536];
+            int n;
+            while ((n = await ctx.Request.InputStream.ReadAsync(buf)) > 0) received += n;
+            ctx.Response.ContentType = "application/json";
+            ctx.Response.OutputStream.Write(Encoding.UTF8.GetBytes("""{"data":"UPID:pve:1:imgcopy::root@pam:"}"""));
+            ctx.Response.Close();
+        });
+        var file = Path.Combine(Path.GetTempPath(), $"chili-upload-test-{Guid.NewGuid():N}.iso");
+        await File.WriteAllBytesAsync(file, new byte[3 << 20]);
+        try
+        {
+            using var client = new ProxmoxClient("localhost", port, new NoTrust()) { Scheme = "http" };
+            await client.UseTokenAsync("root@pam!t", "s");
+            UploadContent? seen = null;
+            var upid = await client.UploadAsync("pve", "local", "iso", file, "test.iso", c => seen = c);
+            Assert.Equal("UPID:pve:1:imgcopy::root@pam:", upid);
+            Assert.Equal("/api2/json/nodes/pve/storage/local/upload", path);
+            Assert.StartsWith("multipart/form-data; boundary=", type);
+            Assert.DoesNotContain("\"", type);
+            Assert.Equal("PVEAPIToken=root@pam!t=s", auth);
+            Assert.Equal(3 << 20, seen!.Sent);
+            Assert.True(received > 3 << 20);
+        }
+        finally { File.Delete(file); }
+    }
+
+    private sealed class NoTrust : ITrustStore
+    {
+        public bool IsTrusted(string host, int port, string fingerprint) => false;
+    }
+}

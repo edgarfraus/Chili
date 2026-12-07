@@ -219,6 +219,85 @@ public sealed partial class MainWindow
         }
     }
 
+    /// <summary>storagetest: upload a generated chili-test-upload.iso (50 MB) with progress, cancel a second
+    /// upload halfway, let Proxmox download a small ISO from a URL as chili-test-url.iso, then delete
+    /// every ISO on the node whose file name starts with chili-test- (and only those).</summary>
+    private async Task DebugStorageTestAsync()
+    {
+        if (await ReadySessionAsync() is not { } session) { Debug.Log("storagetest: not logged in"); return; }
+        var m = session.Storage;
+        await m.LoadAsync();
+        var stores = m.StoragesFor(StorageFiles.Iso).ToList();
+        Debug.Log($"storagetest: node={m.Node} iso storages=[{string.Join(", ", stores.Select(s => $"{s.Name} {s.Type} free={s.Avail}"))}] error={m.Error ?? "none"} cloudflare={session.Api.BehindCloudflare}");
+        var store = stores.FirstOrDefault(s => s.Name == "local") ?? stores.FirstOrDefault();
+        if (store is null) return;
+
+        async Task<Transfer> Follow(Func<Task> start, string name, Action<Transfer>? during = null)
+        {
+            await start();
+            var t = m.Transfers.First(x => x.Name == name);
+            var last = DateTime.MinValue;
+            while (t.IsActive)
+            {
+                if (DateTime.Now - last > TimeSpan.FromSeconds(1))
+                {
+                    Debug.Log($"storagetest: {name} {t.Phase} {t.Detail}");
+                    last = DateTime.Now;
+                }
+                during?.Invoke(t);
+                await Task.Delay(200);
+            }
+            Debug.Log($"storagetest: {name} → {t.Phase} {t.Error}");
+            return t;
+        }
+
+        var dir = Path.Combine(Path.GetTempPath(), "chili-storagetest");
+        Directory.CreateDirectory(dir);
+        string MakeFile(string name, int mb)
+        {
+            var path = Path.Combine(dir, name);
+            var block = new byte[1 << 20];
+            using var fs = File.Create(path);
+            for (int i = 0; i < mb; i++) { Random.Shared.NextBytes(block); fs.Write(block); }
+            return path;
+        }
+        try
+        {
+            var small = MakeFile(TestPrefix + "upload.iso", 50);
+            await Follow(() => { m.Upload(small, store.Name, StorageFiles.Iso, TestPrefix + "upload.iso"); return Task.CompletedTask; }, TestPrefix + "upload.iso");
+
+            var big = MakeFile(TestPrefix + "cancel.iso", 600);
+            await Follow(() => { m.Upload(big, store.Name, StorageFiles.Iso, TestPrefix + "cancel.iso"); return Task.CompletedTask; }, TestPrefix + "cancel.iso",
+                         t => { if (t.Fraction > 0.3 && t.Phase == Transfer.Phases.Sending) m.Cancel(t); });
+
+            var url = Environment.GetEnvironmentVariable("CHILI_DEBUG_ISO_URL") is { Length: > 0 } u ? u : "https://boot.netboot.xyz/ipxe/netboot.xyz.iso";
+            try
+            {
+                var meta = await session.Api.UrlMetadataAsync(m.Node, url);
+                Debug.Log($"storagetest: metadata {url}: name={meta.FileName} size={meta.Size} type={meta.MimeType}");
+                await Follow(() => m.DownloadUrlAsync(url, store.Name, StorageFiles.Iso, TestPrefix + "url.iso", meta.Size, null, null, true), TestPrefix + "url.iso");
+            }
+            catch (Exception e) { Debug.Log($"storagetest: url download FAILED {e.Message}"); }
+
+            await m.LoadAsync();
+            var mine = stores.SelectMany(s => m.FilesOn(StorageFiles.Iso, s.Name)).Where(f => f.FileName.StartsWith(TestPrefix, StringComparison.Ordinal)).ToList();
+            Debug.Log($"storagetest: on the server: [{string.Join(", ", mine.Select(f => $"{f.VolId} {f.Size}"))}]");
+        }
+        finally
+        {
+            try { Directory.Delete(dir, true); } catch (IOException) { }
+            await m.LoadAsync();
+            foreach (var f in stores.SelectMany(s => m.FilesOn(StorageFiles.Iso, s.Name)).ToList())
+            {
+                if (!f.FileName.StartsWith(TestPrefix, StringComparison.Ordinal)) continue;
+                try { await m.DeleteAsync(f); Debug.Log($"storagetest: deleted {f.VolId}"); }
+                catch (Exception e) { Debug.Log($"storagetest: deleting {f.VolId} FAILED {e.Message}"); }
+            }
+            var left = stores.SelectMany(s => m.FilesOn(StorageFiles.Iso, s.Name)).Count(f => f.FileName.StartsWith(TestPrefix, StringComparison.Ordinal));
+            Debug.Log($"storagetest: done, chili-test files left: {left}");
+        }
+    }
+
     /// <summary>cleanup: deletes every machine whose configured name/hostname starts with chili-test-.</summary>
     private async Task DebugCleanupAsync()
     {

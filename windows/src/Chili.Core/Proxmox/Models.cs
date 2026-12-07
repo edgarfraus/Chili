@@ -41,14 +41,21 @@ public sealed record Storage
     [JsonPropertyName("content")] public string? Content { get; init; }
     [JsonPropertyName("avail")] public long? Avail { get; init; }
     [JsonPropertyName("total")] public long? Total { get; init; }
+    [JsonPropertyName("used")] public long? Used { get; init; }
     [JsonPropertyName("active")] public int? Active { get; init; }
+    [JsonPropertyName("shared")] public int? Shared { get; init; }
+
+    public bool Accepts(string content) => (Content ?? "").Split(',').Contains(content);
 }
 
 public sealed record StorageItem
 {
     [JsonPropertyName("volid")] public string VolId { get; init; } = "";
     [JsonPropertyName("size")] public long? Size { get; init; }
+    [JsonPropertyName("ctime")] public long? CTime { get; init; }
     public string FileName => VolId.Split('/').Last();
+    /// <summary>The storage part of the volid ("local" in "local:iso/x.iso").</summary>
+    public string StorageName => VolId.Split(':')[0];
 }
 
 public sealed record NetworkInterface
@@ -99,6 +106,20 @@ public sealed record Appliance
     [JsonPropertyName("os")] public string? Os { get; init; }
     [JsonPropertyName("section")] public string? Section { get; init; }
     [JsonPropertyName("version")] public string? Version { get; init; }
+}
+
+/// <summary>A Proxmox task's state: still running, or stopped with "OK" or an error.</summary>
+public sealed record TaskState(bool Running, string? ExitStatus)
+{
+    public bool Succeeded => !Running && ExitStatus == "OK";
+}
+
+/// <summary>What Proxmox found at a URL (query-url-metadata).</summary>
+public sealed record UrlMetadata
+{
+    [JsonPropertyName("filename")] public string? FileName { get; init; }
+    [JsonPropertyName("size")] public long? Size { get; init; }
+    [JsonPropertyName("mimetype")] public string? MimeType { get; init; }
 }
 
 public enum PowerAction { Start, Shutdown, Reboot, Stop, Reset, Suspend, Resume }
