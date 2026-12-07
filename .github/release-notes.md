@@ -1,10 +1,10 @@
-### What's new in 1.1.4
+### What's new in 1.1.5
 
-**ISO images and container templates (Windows):** a new **ISO & Templates** button in the server toolbar
-opens a window to manage them, per node and storage:
+**ISO images and container templates on the Mac:** the **ISO & Templates** button in the server toolbar,
+added to Windows in 1.1.4, now opens the same window on the Mac, per node and storage:
 
 - see the ISO images and container templates on each storage, with size, date and how full the storage is;
-- **upload** an ISO or template from your PC with a real progress bar (sent, speed, time left, Cancel),
+- **upload** an ISO or template from your Mac with a real progress bar (sent, speed, time left, Cancel),
   then "Saving on the server" while Proxmox stores it;
 - **download from a URL** straight to the server (name and size are filled in for you, optional checksum);
 - download templates from the **Proxmox catalogue**, with a filter;
@@ -13,8 +13,10 @@ opens a window to manage them, per node and storage:
 Transfers keep going if you close the window. Through a Cloudflare Tunnel uploads are limited to 100 MB
 by Cloudflare: Chili warns you and suggests downloading from a URL instead.
 
-**Mac:** noVNC and the shell now work through Cloudflare Access with a service token (the same fix
-Windows got in 1.1.3), and Chili logs in again by itself when the Proxmox session expires.
+**Mac:** noVNC and the shell through Cloudflare Access with a service token, and the automatic re-login
+when the Proxmox session expires (both new in 1.1.4), have now been tested on a Mac.
+
+**Windows:** nothing changes for Windows in this version.
 
 One release carries both apps: the Mac DMGs and the Windows installer share a version number.
 
